@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Cross-Window Particle Experiment</title>
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #050505;
+            /* Deep black/grey */
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.5);
+            font-family: 'Courier New', Courier, monospace;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #controls {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            z-index: 100;
+            text-align: right;
+        }
+
+        #menu-btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-family: 'Courier New', monospace;
+            backdrop-filter: blur(5px);
+            transition: all 0.3s;
+        }
+
+        #menu-btn:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        #menu-panel {
+            margin-top: 10px;
+            background: rgba(0, 0, 0, 0.9);
+            border: 1px solid #444;
+            padding: 10px;
+            border-radius: 4px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            width: 200px;
+        }
+
+        #menu-panel.hidden {
+            display: none;
+        }
+
+        .panel-section {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            border-bottom: 1px solid #333;
+            padding-bottom: 5px;
+        }
+
+        .panel-section:last-child {
+            border-bottom: none;
+        }
+
+        .modes-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 5px;
+        }
+
+        .mode-btn {
+            background: #222;
+            border: 1px solid #444;
+            color: #ccc;
+            padding: 8px;
+            cursor: pointer;
+            text-align: center;
+            font-size: 12px;
+            font-family: inherit;
+        }
+
+        .mode-btn:hover {
+            background: #333;
+            color: #fff;
+        }
+
+        label {
+            font-size: 12px;
+            color: #aaa;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 8px;
+            background: #555;
+            outline: none;
+            opacity: 0.7;
+            -webkit-transition: .2s;
+            transition: opacity .2s;
+            border-radius: 5px;
+        }
+
+        input[type="range"]:hover {
+            opacity: 1;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #fff;
+            cursor: pointer;
+            border: 1px solid #888;
+        }
+
+        input[type="range"]::-moz-range-thumb {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #fff;
+            cursor: pointer;
+            border: 1px solid #888;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="controls">
+        <button id="menu-btn">⚙️ Settings</button>
+        <div id="menu-panel" class="hidden">
+            <div class="panel-section">
+                <label>Intensity <span id="val-intensity">1.0</span>x</label>
+                <input type="range" id="intensity-slider" min="0.5" max="3.0" step="0.5" value="1.0">
+            </div>
+            <div class="panel-section modes-grid">
+                <button class="mode-btn" data-mode="network">🕸️ Network</button>
+                <button class="mode-btn" data-mode="orbit">✨ Orbit</button>
+                <button class="mode-btn" data-mode="snow">❄️ Snow</button>
+                <button class="mode-btn" data-mode="vortex">🌀 Vortex</button>
+                <button class="mode-btn" data-mode="flow">🌊 Flow</button>
+                <button class="mode-btn" data-mode="galaxy">🌌 Galaxy</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- UI Overlay -->
+    <div id="ui">
+        <div>ID: <span id="win-id"></span></div>
+        <div>Particles: <span id="p-count"></span></div>
+        <div>Mode: <span id="cur-mode">NETWORK</span></div>
+    </div>
+    <canvas id="canvas"></canvas>
+
+    <script>
+        // --- CONFIGURATION ---
+        const CONFIG = {
+            modes: {
+                network: { baseCount: 150, connectDistance: 180, baseSpeed: 1.0, mouseForce: 0.05 },
+                orbit: { baseCount: 600, connectDistance: 0, baseSpeed: 0, mouseForce: 0.5 },
+                snow: { baseCount: 400, connectDistance: 0, baseSpeed: 2.0, mouseForce: 0.1 },
+                vortex: { baseCount: 600, connectDistance: 0, baseSpeed: 0, mouseForce: 1.0 },
+                flow: { baseCount: 1000, connectDistance: 0, baseSpeed: 1.0, mouseForce: 0.5 },
+                galaxy: { baseCount: 800, connectDistance: 0, baseSpeed: 1.0, mouseForce: 1.0 }
+            },
+            mouseAttractionRadius: 300,
+            storageKeys: {
+                windows: 'cwpe_windows',
+                mouse: 'cwpe_mouse',
+                startTime: 'cwpe_start_time',
+                mode: 'cwpe_mode',
+                intensity: 'cwpe_intensity'
+            }
+        };
+
+        // --- STATE MANAGEMENT ---
+        const winId = Date.now().toString(36) + Math.random().toString(36).substr(2);
+        let winState = {
+            id: winId,
+            x: window.screenX,
+            y: window.screenY,
+            w: window.innerWidth,
+            h: window.innerHeight,
+            lastUpdate: Date.now()
+        };
+
+        let currentMode = 'network';
+        let intensity = 1.0;
+        let particles = [];
+        let startTime = 0;
+        let globalMouse = { x: 0, y: 0, active: false };
+        let cachedWindows = [];
+
+        // Canvas Setup
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        let width, height;
+
+        // --- INITIALIZATION ---
+        function init() {
+            // Check Start Time
+            const storedStart = localStorage.getItem(CONFIG.storageKeys.startTime);
+            if (storedStart) startTime = parseInt(storedStart);
+            else { startTime = Date.now(); localStorage.setItem(CONFIG.storageKeys.startTime, startTime); }
+
+            // Sync Initial State
+            const storedMode = localStorage.getItem(CONFIG.storageKeys.mode);
+            if (storedMode && CONFIG.modes[storedMode]) currentMode = storedMode;
+
+            const storedIntensity = localStorage.getItem(CONFIG.storageKeys.intensity);
+            if (storedIntensity) intensity = parseFloat(storedIntensity);
+
+            // UI Init
+            setupUI();
+            updateModeUI();
+
+            resize();
+            initParticles();
+
+            // Listeners
+            window.addEventListener('resize', resize);
+            window.addEventListener('mousemove', handleMouseMove);
+            window.addEventListener('beforeunload', handleUnload);
+            window.addEventListener('storage', handleStorage);
+
+            // Start Loop
+            requestAnimationFrame(loop);
+
+            // Heartbeat
+            setInterval(updateWindowState, 500);
+        }
+
+        function setupUI() {
+            const btn = document.getElementById('menu-btn');
+            const panel = document.getElementById('menu-panel');
+            const slider = document.getElementById('intensity-slider');
+            const val = document.getElementById('val-intensity');
+
+            // Sync slider UI
+            slider.value = intensity;
+            val.innerText = intensity;
+
+            btn.addEventListener('click', () => panel.classList.toggle('hidden'));
+
+            document.querySelectorAll('.mode-btn').forEach(b => {
+                b.addEventListener('click', (e) => setMode(e.target.dataset.mode));
+            });
+
+            slider.addEventListener('input', (e) => {
+                intensity = parseFloat(e.target.value);
+                val.innerText = intensity;
+                localStorage.setItem(CONFIG.storageKeys.intensity, intensity);
+                initParticles();
+            });
+        }
+
+        function setMode(mode) {
+            if (currentMode === mode) return;
+            currentMode = mode;
+            localStorage.setItem(CONFIG.storageKeys.mode, mode);
+            updateModeUI();
+            initParticles();
+        }
+
+        function updateModeUI() {
+            document.getElementById('cur-mode').innerText = currentMode.toUpperCase();
+            // Highlight active button
+            document.querySelectorAll('.mode-btn').forEach(b => {
+                b.style.borderColor = b.dataset.mode === currentMode ? '#fff' : '#444';
+                b.style.color = b.dataset.mode === currentMode ? '#fff' : '#ccc';
+            });
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            winState.w = width;
+            winState.h = height;
+            updateWindowState();
+        }
+
+        // --- PARTICLE SYSTEM ---
+        class Particle {
+            constructor(index) {
+                this.index = index;
+                const seed = index * 1337;
+                this.hue = Math.abs(Math.sin(seed) * 360);
+
+                // Stateless Defaults
+                const grandWidth = 4000;
+                const grandHeight = 3000;
+
+                if (currentMode === 'network') {
+                    this.baseX = (Math.sin(seed) * grandWidth) % grandWidth;
+                    this.baseY = (Math.cos(seed) * grandHeight) % grandHeight;
+                    this.speedX = (Math.sin(seed * 0.1) - 0.5) * CONFIG.modes.network.baseSpeed;
+                    this.speedY = (Math.cos(seed * 0.1) - 0.5) * CONFIG.modes.network.baseSpeed;
+                    this.size = (Math.abs(Math.sin(seed * 0.5)) * 3) + 1;
+
+                } else if (currentMode === 'snow') {
+                    this.baseX = (Math.sin(seed) * grandWidth) % grandWidth;
+                    this.baseY = (Math.cos(seed) * grandHeight) % grandHeight;
+                    // Fall down + slight drift
+                    this.speedX = (Math.sin(seed * 0.1)) * 0.5;
+                    this.speedY = (Math.abs(Math.cos(seed * 0.1)) + 0.5) * CONFIG.modes.snow.baseSpeed * 20;
+                    this.size = (Math.abs(Math.sin(seed * 0.5)) * 2) + 2;
+                    this.hue = 200 + Math.random() * 40; // Blues
+
+                } else if (currentMode === 'flow') {
+                    // Start randomly distributed
+                    this.x = (Math.sin(seed) * grandWidth) % grandWidth - (grandWidth / 2) + 960;
+                    this.y = (Math.cos(seed) * grandHeight) % grandHeight - (grandHeight / 2) + 540;
+                    this.vx = 0; this.vy = 0;
+                    this.size = Math.random() * 2 + 1;
+                    this.speedAdjust = 0.5 + Math.random();
+
+                } else if (currentMode === 'galaxy') {
+                    // Spiral params
+                    const angle = seed * 0.1; // Distribution
+                    const radius = 100 + Math.random() * 600;
+                    this.angle = angle;
+                    this.radius = radius;
+                    this.speedVal = (0.02 + Math.random() * 0.01) * (1000 / radius); // Outer stars slower?
+                    this.size = Math.random() * 3 + 0.5;
+                    this.hue = 240 + Math.random() * 60; // Purple/Blue
+
+                } else {
+                    // Orbit / Vortex
+                    this.x = 960 + (Math.random() - 0.5) * 1500;
+                    this.y = 540 + (Math.random() - 0.5) * 1000;
+                    this.vx = (Math.random() - 0.5) * 2;
+                    this.vy = (Math.random() - 0.5) * 2;
+                    this.size = Math.random() * 2 + 1;
+                    this.drag = 0.96;
+                }
+            }
+
+            update(time, globalMouse) {
+                if (currentMode === 'network') this.updateNetwork(time, globalMouse);
+                else if (currentMode === 'snow') this.updateSnow(time, globalMouse);
+                else if (currentMode === 'orbit') this.updateOrbit(globalMouse);
+                else if (currentMode === 'vortex') this.updateVortex(globalMouse);
+                else if (currentMode === 'flow') this.updateFlow(time, globalMouse);
+                else if (currentMode === 'galaxy') this.updateGalaxy(time, globalMouse);
+            }
+
+            updateNetwork(time, globalMouse) {
+                const wrapW = 4000; const wrapH = 3000;
+                let px = this.baseX + this.speedX * time * 60;
+                let py = this.baseY + this.speedY * time * 60;
+                px = ((px % wrapW) + wrapW) % wrapW - (wrapW / 2) + 960;
+                py = ((py % wrapH) + wrapH) % wrapH - (wrapH / 2) + 540;
+
+                if (globalMouse.active) {
+                    const dx = globalMouse.x - px;
+                    const dy = globalMouse.y - py;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist < CONFIG.mouseAttractionRadius) {
+                        const force = (CONFIG.mouseAttractionRadius - dist) / CONFIG.mouseAttractionRadius;
+                        px += dx * force * 0.8;
+                        py += dy * force * 0.8;
+                    }
+                }
+                this.x = px; this.y = py;
+            }
+
+            updateSnow(time, globalMouse) {
+                const wrapW = 4000; const wrapH = 3000;
+                // Just fall based on time
+                let px = this.baseX + this.speedX * time * 20;
+                let py = this.baseY + this.speedY * time * 5;
+
+                // Add sway based on time
+                px += Math.sin(time * 2 + this.index) * 20;
+
+                px = ((px % wrapW) + wrapW) % wrapW - (wrapW / 2) + 960;
+                py = ((py % wrapH) + wrapH) % wrapH - (wrapH / 2) + 540;
+
+                // Mouse repel (Snow blows away)
+                if (globalMouse.active) {
+                    const dx = globalMouse.x - px;
+                    const dy = globalMouse.y - py;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist < 300) {
+                        const force = (300 - dist) / 300;
+                        px -= dx * force * 0.5; // Repel
+                        py -= dy * force * 0.5;
+                    }
+                }
+                this.x = px; this.y = py;
+            }
+
+            updateOrbit(globalMouse) {
+                let tx = globalMouse.active ? globalMouse.x : 960;
+                let ty = globalMouse.active ? globalMouse.y : 540;
+
+                // Add noise to target to prevent single-point collapse
+                tx += Math.sin(this.index) * 50;
+                ty += Math.cos(this.index) * 50;
+
+                const dx = tx - this.x; const dy = ty - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                // Limit force at close range
+                const safeDist = Math.max(dist, 20);
+                const force = 0.5 + Math.random() * 0.5; // Random thrust
+
+                const ax = (dx / safeDist) * force;
+                const ay = (dy / safeDist) * force;
+
+                // Add swirl
+                this.vx += ax + (dy / safeDist) * 0.2;
+                this.vy += ay - (dx / safeDist) * 0.2;
+
+                // Repulse if too close (Density control)
+                if (dist < 30) {
+                    this.vx -= (dx / dist) * 2;
+                    this.vy -= (dy / dist) * 2;
+                }
+
+                this.vx *= 0.94; this.vy *= 0.94;
+                this.x += this.vx; this.y += this.vy;
+            }
+
+            updateVortex(globalMouse) {
+                let tx = globalMouse.active ? globalMouse.x : 960;
+                let ty = globalMouse.active ? globalMouse.y : 540;
+                const dx = tx - this.x; const dy = ty - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist > 10) {
+                    const force = 1.5;
+                    const ax = (dx / dist) * force; const ay = (dy / dist) * force;
+                    this.vx += ax + (dy / dist) * 2.5; this.vy += ay - (dx / dist) * 2.5;
+                }
+                this.vx *= 0.9; this.vy *= 0.9;
+                this.x += this.vx; this.y += this.vy;
+            }
+
+            updateFlow(time, globalMouse) {
+                // Vector Field dependent on position
+                const scale = 0.005;
+                const angle = (Math.sin(this.x * scale) + Math.cos(this.y * scale)) * Math.PI * 2;
+
+                // Add velocity to self
+                this.vx += Math.cos(angle) * 0.2 * this.speedAdjust;
+                this.vy += Math.sin(angle) * 0.2 * this.speedAdjust;
+
+                // Mouse Disturbance
+                if (globalMouse.active) {
+                    const dx = globalMouse.x - this.x;
+                    const dy = globalMouse.y - this.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist < 200) {
+                        // Push away from mouse moving through stream
+                        this.vx -= (dx / dist) * 1.5;
+                        this.vy -= (dy / dist) * 1.5;
+                    }
+                }
+
+                // Limits
+                const maxSpeed = 4 * this.speedAdjust;
+                const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+                if (speed > maxSpeed) {
+                    this.vx = (this.vx / speed) * maxSpeed;
+                    this.vy = (this.vy / speed) * maxSpeed;
+                }
+
+                this.x += this.vx; this.y += this.vy;
+
+                // Wrap around world
+                const worldW = 3000; const worldH = 2000;
+                // Center wrapping around 960, 540
+                if (this.x > 960 + worldW / 2) this.x -= worldW;
+                if (this.x < 960 - worldW / 2) this.x += worldW;
+                if (this.y > 540 + worldH / 2) this.y -= worldH;
+                if (this.y < 540 - worldH / 2) this.y += worldH;
+            }
+
+            updateGalaxy(time, globalMouse) {
+                let cx = 960; let cy = 540;
+                if (globalMouse.active) { cx = globalMouse.x; cy = globalMouse.y; }
+
+                // Rotate angle based on radius (inner faster)
+                this.angle += this.speedVal;
+
+                // Calculate position
+                // x = cx + radius * cos(angle)
+                // Spiral arm offset
+                // We want 3 arms?
+                // r is fixed, angle changes.
+                // Just elliptical orbit
+
+                const tilt = 0.5; // Ellipse ratio
+
+                // Apply spiral arm clustering manually?
+                // Just orbit for now, but with trail it looks like galaxy disk
+                this.x = cx + Math.cos(this.angle) * this.radius;
+                this.y = cy + Math.sin(this.angle) * (this.radius * tilt);
+            }
+
+            draw(ctx) {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                let alpha = 0.8;
+                if (currentMode === 'flow') {
+                    // Color by direction
+                    const angle = Math.atan2(this.vy, this.vx);
+                    const hue = (angle * 180 / Math.PI) + 180;
+                    ctx.fillStyle = `hsla(${hue}, 80%, 60%, 0.7)`;
+                } else if (currentMode === 'galaxy') {
+                    ctx.fillStyle = `hsla(${this.hue}, 80%, 70%, 0.8)`;
+                } else if (currentMode === 'vortex') {
+                    // Fire colors?
+                    const spd = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+                    const h = (spd * 10) % 60; // Red/Yellow
+                    ctx.fillStyle = `hsla(${h}, 100%, 50%, ${alpha})`;
+                } else if (currentMode === 'snow') {
+                    ctx.fillStyle = `hsla(${this.hue}, 100%, 90%, ${alpha})`;
+                } else {
+                    ctx.fillStyle = `hsla(${this.hue}, 70%, 60%, ${alpha})`;
+                }
+                ctx.fill();
+            }
+        }
+
+        function initParticles() {
+            particles = [];
+            const count = Math.floor(CONFIG.modes[currentMode].baseCount * intensity);
+            for (let i = 0; i < count; i++) {
+                particles.push(new Particle(i));
+            }
+            document.getElementById('p-count').innerText = particles.length;
+        }
+
+        // --- WINDOW SYNCHRONIZATION ---
+        function updateWindowState() {
+            winState.x = window.screenX; winState.y = window.screenY;
+            winState.lastUpdate = Date.now();
+            let wins = []; try { wins = JSON.parse(localStorage.getItem(CONFIG.storageKeys.windows) || '[]'); } catch (e) { }
+            const now = Date.now();
+            wins = wins.filter(w => w.id !== winId && (now - w.lastUpdate < 2000));
+            wins.push(winState);
+            localStorage.setItem(CONFIG.storageKeys.windows, JSON.stringify(wins));
+            cachedWindows = wins;
+            document.getElementById('win-id').innerText = winId.substring(0, 4);
+        }
+
+        function handleUnload() {
+            let wins = JSON.parse(localStorage.getItem(CONFIG.storageKeys.windows) || '[]');
+            wins = wins.filter(w => w.id !== winId);
+            localStorage.setItem(CONFIG.storageKeys.windows, JSON.stringify(wins));
+        }
+
+        function handleMouseMove(e) {
+            globalMouse = { x: e.screenX, y: e.screenY, active: true };
+            localStorage.setItem(CONFIG.storageKeys.mouse, JSON.stringify(globalMouse));
+        }
+
+        function handleStorage(e) {
+            if (e.key === CONFIG.storageKeys.mouse) try { globalMouse = JSON.parse(e.newValue); } catch (e) { }
+            if (e.key === CONFIG.storageKeys.mode && e.newValue !== currentMode) {
+                setMode(e.newValue);
+                // Also update UI selection
+                updateModeUI();
+            }
+            if (e.key === CONFIG.storageKeys.intensity) {
+                intensity = parseFloat(e.newValue);
+                document.getElementById('intensity-slider').value = intensity;
+                document.getElementById('val-intensity').innerText = intensity;
+                initParticles();
+            }
+        }
+
+        // --- MAIN LOOP ---
+        function loop() {
+            const time = (Date.now() - startTime) / 1000;
+
+            // Background Clear Logic
+            // Trails logic
+            if (currentMode === 'orbit' || currentMode === 'galaxy') ctx.fillStyle = 'rgba(5, 5, 5, 0.3)';
+            else if (currentMode === 'vortex' || currentMode === 'flow') ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+            else ctx.fillStyle = 'rgba(5, 5, 5, 1)';
+
+            ctx.fillRect(0, 0, width, height);
+
+            ctx.save();
+            ctx.translate(-window.screenX, -window.screenY);
+
+            // Network Lines (Only Network Mode)
+            if (currentMode === 'network') {
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)'; ctx.lineWidth = 1; ctx.beginPath();
+                for (let i = 0; i < particles.length; i++) {
+                    let p1 = particles[i]; p1.update(time, globalMouse);
+
+                    // Optimize loop: only check neighbors if not too many particles
+                    // If high intensity, maybe reduce connection checks?
+                    if (particles.length > 500) continue; // Skip lines for high count
+
+                    for (let j = i + 1; j < particles.length; j++) {
+                        let p2 = particles[j];
+                        const dx = p1.x - p2.x;
+                        const dy = p1.y - p2.y;
+                        const distSq = dx * dx + dy * dy;
+                        if (distSq < CONFIG.modes.network.connectDistance ** 2) {
+                            ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
+                        }
+                    }
+                }
+                ctx.stroke();
+            } else {
+                // Other Modes Update
+                for (let i = 0; i < particles.length; i++) particles[i].update(time, globalMouse);
+            }
+
+            // Draw Particles
+            if (['vortex', 'flow', 'galaxy'].includes(currentMode)) ctx.globalCompositeOperation = 'lighter';
+            else if (currentMode === 'orbit') ctx.globalCompositeOperation = 'screen';
+
+            for (let i = 0; i < particles.length; i++) particles[i].draw(ctx);
+
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.restore();
+            requestAnimationFrame(loop);
+        }
+
+        init(); // Start
+    </script>
+</body>
+
+</html>
